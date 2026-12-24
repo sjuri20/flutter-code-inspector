@@ -33,21 +33,64 @@ function getArgValue(prefix) {
   return found ? found.slice(prefix.length + 1) : undefined;
 }
 
-const AUTO_RELOAD =
+let autoReloadEnabled =
   argv.includes('--auto-reload') ||
   process.env.AUTO_RELOAD === 'true' ||
   process.env.AUTO_RELOAD === '1';
+
+const WITH_FLUTTER = argv.includes('--with-flutter');
+const FLUTTER_DEVICE = getArgValue('--device') ?? (process.platform === 'darwin' ? 'macos' : 'chrome');
+const FLUTTER_WEB_PORT = getArgValue('--web-port');
 
 const PORT = Number(
   getArgValue('--port') ?? process.env.INSPECTOR_PORT ?? process.env.PORT ?? 3030,
 );
 
 const HOST = process.env.INSPECTOR_HOST ?? '127.0.0.1';
+const DEFAULT_TMP_DIR = process.platform === 'win32' ? os.tmpdir() : '/tmp';
 const PID_FILE =
-  getArgValue('--pid-file') ?? process.env.FLUTTER_PID_FILE ?? '/tmp/flutter_inspector.pid';
+  getArgValue('--pid-file') ??
+  process.env.FLUTTER_PID_FILE ??
+  path.join(DEFAULT_TMP_DIR, 'flutter_inspector.pid');
 const BACKUP_FILE =
-  process.env.INSPECTOR_BACKUP_FILE ?? '/tmp/ff_inspector_last_backup.json';
+  process.env.INSPECTOR_BACKUP_FILE ??
+  path.join(DEFAULT_TMP_DIR, 'ff_inspector_last_backup.json');
 const CODEX_BIN = process.env.CODEX_BIN ?? 'codex';
+
+// ---------------------------------------------------------------------------
+// Managed Flutter Process (cross-platform Hot Reload via stdin)
+// ---------------------------------------------------------------------------
+let flutterProcess = null;
+
+function isManagedFlutterRunning() {
+  return Boolean(flutterProcess && flutterProcess.exitCode === null && !flutterProcess.killed && flutterProcess.stdin?.writable);
+}
+
+function startManagedFlutter() {
+  const args = ['run', '-d', FLUTTER_DEVICE];
+  if (FLUTTER_WEB_PORT) {
+    args.push(`--web-port=${FLUTTER_WEB_PORT}`);
+  }
+  console.log(`[inspector] Starting managed Flutter process: flutter ${args.join(' ')}`);
+  if (process.platform === 'win32') {
+    flutterProcess = spawn('cmd.exe', ['/c', 'flutter', ...args], {
+      cwd: PROJECT_ROOT,
+      stdio: ['pipe', 'inherit', 'inherit'],
+    });
+  } else {
+    flutterProcess = spawn('flutter', args, {
+      cwd: PROJECT_ROOT,
+      stdio: ['pipe', 'inherit', 'inherit'],
+    });
+  }
+  flutterProcess.on('exit', (code, signal) => {
+    console.log(`[inspector] Flutter process exited (code=${code}, signal=${signal})`);
+    flutterProcess = null;
+  });
+  flutterProcess.on('error', (err) => {
+    console.error(`[inspector] Failed to start Flutter process: ${err.message}`);
+  });
+}
 const CODEX_TIMEOUT_MS = Number(process.env.CODEX_TIMEOUT_MS ?? 120_000);
 
 // ---------------------------------------------------------------------------
@@ -102,11 +145,41 @@ function canUndo() {
 loadBackupFromDisk();
 
 // ---------------------------------------------------------------------------
-// Hot Reload (SIGUSR1)
+// Hot Reload (managed Flutter stdin or SIGUSR1 PID file)
 // ---------------------------------------------------------------------------
-async function triggerHotReload() {
-  if (!AUTO_RELOAD) {
+function canReloadFlutter() {
+  if (isManagedFlutterRunning()) return true;
+  if (process.platform === 'win32') return false;
+  return fs.existsSync(PID_FILE);
+}
+
+async function sendReloadSignal({ mode = 'reload', force = false } = {}) {
+  if (!force && !autoReloadEnabled) {
     return { enabled: false, triggered: false, reason: 'auto_reload_disabled' };
+  }
+
+  // 1) Cross-platform managed Flutter stdin ('r' or 'R')
+  if (isManagedFlutterRunning()) {
+    const key = mode === 'restart' ? 'R' : 'r';
+    flutterProcess.stdin.write(`${key}\n`);
+    console.log(`[inspector] Sent '${key}' (${mode}) to managed Flutter process (PID ${flutterProcess.pid})`);
+    return {
+      enabled: autoReloadEnabled,
+      triggered: true,
+      method: 'stdin',
+      mode,
+      pid: flutterProcess.pid,
+    };
+  }
+
+  // 2) Fallback: SIGUSR1 via PID file (macOS / Linux)
+  if (process.platform === 'win32') {
+    return {
+      enabled: autoReloadEnabled,
+      triggered: false,
+      method: 'none',
+      reason: 'managed_flutter_not_running (start with --with-flutter)',
+    };
   }
 
   try {
@@ -114,16 +187,23 @@ async function triggerHotReload() {
     const pid = Number.parseInt(rawPid, 10);
     if (!Number.isInteger(pid) || pid <= 0) {
       return {
-        enabled: true,
+        enabled: autoReloadEnabled,
         triggered: false,
         pid_file: PID_FILE,
         reason: `invalid_pid:${rawPid}`,
       };
     }
 
-    process.kill(pid, 'SIGUSR1');
-    console.log(`[inspector] Sent SIGUSR1 Hot Reload to Flutter PID ${pid}`);
-    return { enabled: true, triggered: true, pid };
+    const signal = mode === 'restart' ? 'SIGUSR2' : 'SIGUSR1';
+    process.kill(pid, signal);
+    console.log(`[inspector] Sent ${signal} (${mode}) to Flutter PID ${pid}`);
+    return {
+      enabled: autoReloadEnabled,
+      triggered: true,
+      method: signal.toLowerCase(),
+      mode,
+      pid,
+    };
   } catch (err) {
     const reason =
       err.code === 'ENOENT'
@@ -132,8 +212,12 @@ async function triggerHotReload() {
           ? 'flutter_process_not_running'
           : err.message;
     console.warn(`[inspector] Hot Reload skipped: ${reason}`);
-    return { enabled: true, triggered: false, pid_file: PID_FILE, reason };
+    return { enabled: autoReloadEnabled, triggered: false, pid_file: PID_FILE, reason };
   }
+}
+
+async function triggerHotReload() {
+  return sendReloadSignal({ mode: 'reload', force: false });
 }
 
 // ---------------------------------------------------------------------------
@@ -153,6 +237,11 @@ function resolveDartFilePath(inputPath) {
     if (slashIdx !== -1) {
       normalized = path.join(PROJECT_ROOT, 'lib', normalized.slice(slashIdx + 1));
     }
+  }
+
+  // Strip leading slash before Windows drive letter (e.g. "/C:/foo" from web)
+  if (process.platform === 'win32' && /^[\\/][a-zA-Z]:[\\/]/.test(normalized)) {
+    normalized = normalized.slice(1);
   }
 
   const absPath = path.isAbsolute(normalized)
@@ -741,7 +830,7 @@ async function handleExtract(body) {
     code: extracted.code,
     can_undo: canUndo(),
     backup_file: lastBackup ? toDisplayRelativePath(lastBackup.file_path) : null,
-    auto_reload: AUTO_RELOAD,
+    auto_reload: autoReloadEnabled,
   };
 }
 
@@ -932,10 +1021,43 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         port: PORT,
         project_root: PROJECT_ROOT,
-        auto_reload: AUTO_RELOAD,
+        auto_reload: autoReloadEnabled,
+        can_reload: canReloadFlutter(),
+        managed_flutter: isManagedFlutterRunning(),
         pid_file: PID_FILE,
         can_undo: canUndo(),
         backup_file: lastBackup ? toDisplayRelativePath(lastBackup.file_path) : null,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/settings') {
+      const body = await readJsonBody(req);
+      if (typeof body.auto_reload === 'boolean') {
+        autoReloadEnabled = body.auto_reload;
+        console.log(`[inspector] Auto Reload set to ${autoReloadEnabled ? 'ON' : 'OFF'}`);
+      }
+      sendJson(res, 200, {
+        ok: true,
+        auto_reload: autoReloadEnabled,
+        can_reload: canReloadFlutter(),
+        managed_flutter: isManagedFlutterRunning(),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/reload') {
+      const body = await readJsonBody(req);
+      const mode = body.mode === 'restart' ? 'restart' : 'reload';
+      const result = await sendReloadSignal({ mode, force: true });
+      if (!result.triggered) {
+        sendJson(res, 409, { ok: false, error: result.reason, hot_reload: result });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        message: mode === 'restart' ? 'Hot Restart (R) 신호를 전송했습니다.' : 'Hot Reload (r) 신호를 전송했습니다.',
+        hot_reload: result,
       });
       return;
     }
@@ -990,12 +1112,19 @@ if (isDirectRun) {
     console.log(`  Visual Code Inspector Bridge Server`);
     console.log(`  URL         : http://${HOST}:${PORT}`);
     console.log(`  Project Root: ${PROJECT_ROOT}`);
-    console.log(`  Auto Reload : ${AUTO_RELOAD ? `ON (${PID_FILE})` : 'OFF'}`);
+    console.log(`  Auto Reload : ${autoReloadEnabled ? 'ON' : 'OFF'} (runtime toggle supported)`);
+    console.log(`  Flutter Run : ${WITH_FLUTTER ? `MANAGED (${FLUTTER_DEVICE})` : 'EXTERNAL'}`);
     console.log(`  Undo Backup : ${canUndo() ? `READY (${toDisplayRelativePath(lastBackup.file_path)})` : 'EMPTY'}`);
     console.log('==============================================================');
+    if (WITH_FLUTTER) {
+      startManagedFlutter();
+    }
   });
 
   const shutdown = () => {
+    if (isManagedFlutterRunning()) {
+      flutterProcess.kill();
+    }
     server.close(() => process.exit(0));
   };
   process.on('SIGINT', shutdown);

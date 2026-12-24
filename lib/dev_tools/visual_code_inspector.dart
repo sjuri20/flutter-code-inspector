@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+
+import 'inspector_http_client.dart';
 
 /// Playwright-style Visual Code Inspector Overlay (Debug Mode Only).
 ///
@@ -99,9 +99,11 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
   bool _isSaving = false;
   bool _isAiEditing = false;
   bool _isUndoing = false;
+  bool _isReloading = false;
 
   bool _canUndo = false;
   bool _autoReloadEnabled = false;
+  bool _canReload = false;
   bool _serverReachable = false;
 
   _InspectedTarget? _hoveredTarget;
@@ -154,49 +156,14 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
   }
 
   // ---------------------------------------------------------------------------
-  // HTTP Bridge Client (dart:io HttpClient — no external package dependencies)
+  // HTTP Bridge Client (dart:io HttpClient on native, fetch API on web)
   // ---------------------------------------------------------------------------
   Future<Map<String, dynamic>> _requestJson(
     String method,
     String path, [
     Map<String, dynamic>? body,
-  ]) async {
-    final uri = Uri.parse('${widget.serverUrl}$path');
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5);
-
-    try {
-      final HttpClientRequest request = method == 'GET'
-          ? await client.getUrl(uri)
-          : await client.postUrl(uri);
-
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      if (body != null) {
-        request.headers.contentType = ContentType.json;
-        request.add(utf8.encode(jsonEncode(body)));
-      }
-
-      final HttpClientResponse response = await request.close();
-      final String raw = await utf8.decoder.bind(response).join();
-      final Map<String, dynamic> decoded = raw.isEmpty
-          ? <String, dynamic>{}
-          : (jsonDecode(raw) as Map<String, dynamic>);
-
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        final errMsg = decoded['error']?.toString() ??
-            'HTTP ${response.statusCode} 오류가 발생했습니다.';
-        throw HttpException(errMsg, uri: uri);
-      }
-      return decoded;
-    } on SocketException catch (e) {
-      throw HttpException(
-        '로컬 브릿지 서버(${widget.serverUrl})에 연결할 수 없습니다. '
-        './tools/run_dev.sh 실행 여부를 확인하세요. (${e.message})',
-        uri: uri,
-      );
-    } finally {
-      client.close(force: true);
-    }
+  ]) {
+    return requestInspectorJson(widget.serverUrl, method, path, body);
   }
 
   Future<void> _checkBridgeHealth() async {
@@ -207,12 +174,66 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
         _serverReachable = res['ok'] == true;
         _canUndo = res['can_undo'] == true;
         _autoReloadEnabled = res['auto_reload'] == true;
+        _canReload = res['can_reload'] == true;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _serverReachable = false;
+        _canReload = false;
       });
+    }
+  }
+
+  Future<void> _toggleAutoReload() async {
+    if (!_serverReachable) {
+      _showBanner('브릿지 서버에 연결되어 있지 않습니다.', tone: _BannerTone.warning);
+      return;
+    }
+    final nextValue = !_autoReloadEnabled;
+    try {
+      final res = await _requestJson('POST', '/settings', <String, dynamic>{
+        'auto_reload': nextValue,
+      });
+      if (!mounted) return;
+      setState(() {
+        _autoReloadEnabled = res['auto_reload'] == true;
+        _canReload = res['can_reload'] == true;
+      });
+      _showBanner(
+        _autoReloadEnabled
+            ? '자동 반영(Auto Reload)이 켜졌습니다.'
+            : '수동 반영(Manual Reload) 모드로 전환되었습니다.',
+        tone: _BannerTone.info,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _showBanner('설정 변경 실패: $e', tone: _BannerTone.error);
+    }
+  }
+
+  Future<void> _handleManualReload({bool restart = false}) async {
+    if (_isReloading) return;
+    setState(() => _isReloading = true);
+    try {
+      final res = await _requestJson('POST', '/reload', <String, dynamic>{
+        'mode': restart ? 'restart' : 'reload',
+      });
+      if (!mounted) return;
+      _showBanner(
+        res['message']?.toString() ?? 'Hot Reload (r) 신호를 전송했습니다.',
+        tone: _BannerTone.success,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _showBanner(
+        '재반영 실패: $e',
+        tone: _BannerTone.warning,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isReloading = false);
+      }
     }
   }
 
@@ -702,8 +723,9 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           if (_selectedTarget != null && !_panelOpen) ...<Widget>[
-            Tooltip(
-              message: '코드 편집 패널 다시 열기',
+            Semantics(
+              label: '코드 편집 패널 다시 열기',
+              button: true,
               child: InkWell(
                 borderRadius: BorderRadius.circular(999),
                 onTap: () => setState(() => _panelOpen = true),
@@ -861,68 +883,136 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: _autoReloadEnabled
-                                ? const Color(0xFF065F46).withValues(alpha: 0.45)
-                                : const Color(0xFF27272A),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: !_serverReachable
-                                      ? const Color(0xFFEF4444)
+                        InkWell(
+                          onTap: _toggleAutoReload,
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: _autoReloadEnabled
+                                  ? const Color(0xFF065F46).withValues(alpha: 0.45)
+                                  : const Color(0xFF27272A),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: _autoReloadEnabled
+                                    ? const Color(0xFF10B981).withValues(alpha: 0.45)
+                                    : const Color(0xFF3F3F46),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: !_serverReachable
+                                        ? const Color(0xFFEF4444)
+                                        : _autoReloadEnabled
+                                            ? const Color(0xFF10B981)
+                                            : const Color(0xFFA1A1AA),
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  !_serverReachable
+                                      ? 'Server Offline'
                                       : _autoReloadEnabled
-                                          ? const Color(0xFF10B981)
-                                          : const Color(0xFFA1A1AA),
+                                          ? 'Auto Reload'
+                                          : 'Manual Reload',
+                                  style: const TextStyle(
+                                    color: Color(0xFFD4D4D8),
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                !_serverReachable
-                                    ? 'Server Offline'
-                                    : _autoReloadEnabled
-                                        ? 'Auto Reload'
-                                        : 'Manual Reload',
-                                style: const TextStyle(
-                                  color: Color(0xFFD4D4D8),
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                         const Spacer(),
-                        IconButton(
-                          tooltip: '다른 위젯 선택',
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 17,
-                          color: const Color(0xFFA1A1AA),
-                          onPressed: () {
-                            setState(() => _inspectMode = true);
-                          },
-                          icon: const Icon(Icons.ads_click_rounded),
+                        Semantics(
+                          label: _canReload ? 'Hot Reload (r) 반영' : '브릿지가 Flutter를 관리할 때 사용 가능',
+                          button: true,
+                          child: InkWell(
+                            onTap: _isReloading ? null : () => _handleManualReload(),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1E293B),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: _canReload
+                                      ? const Color(0xFF38BDF8).withValues(alpha: 0.5)
+                                      : const Color(0xFF334155),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  _isReloading
+                                      ? const SizedBox(
+                                          width: 12,
+                                          height: 12,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.8,
+                                            color: Color(0xFF38BDF8),
+                                          ),
+                                        )
+                                      : Icon(
+                                          Icons.bolt_rounded,
+                                          size: 13,
+                                          color: _canReload
+                                              ? const Color(0xFF38BDF8)
+                                              : const Color(0xFF71717A),
+                                        ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    '반영 (r)',
+                                    style: TextStyle(
+                                      color: _canReload
+                                          ? const Color(0xFFBAE6FD)
+                                          : const Color(0xFF71717A),
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
-                        IconButton(
-                          tooltip: '패널 닫기',
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 17,
-                          color: const Color(0xFFA1A1AA),
-                          onPressed: () {
-                            setState(() {
-                              _panelOpen = false;
-                              _inspectMode = false;
-                            });
-                          },
-                          icon: const Icon(Icons.close_rounded),
+                        const SizedBox(width: 4),
+                        Semantics(
+                          label: '다른 위젯 선택',
+                          button: true,
+                          child: IconButton(
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 17,
+                            color: const Color(0xFFA1A1AA),
+                            onPressed: () {
+                              setState(() => _inspectMode = true);
+                            },
+                            icon: const Icon(Icons.ads_click_rounded),
+                          ),
+                        ),
+                        Semantics(
+                          label: '패널 닫기',
+                          button: true,
+                          child: IconButton(
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 17,
+                            color: const Color(0xFFA1A1AA),
+                            onPressed: () {
+                              setState(() {
+                                _panelOpen = false;
+                                _inspectMode = false;
+                              });
+                            },
+                            icon: const Icon(Icons.close_rounded),
+                          ),
                         ),
                       ],
                     ),
@@ -1111,10 +1201,11 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
                 child: Row(
                   children: <Widget>[
                     // 1-Step Undo Button
-                    Tooltip(
-                      message: _canUndo
+                    Semantics(
+                      label: _canUndo
                           ? '직전 저장/AI 수정 이전의 원본 파일로 즉시 복원합니다'
                           : '되돌릴 수정 이력이 없습니다',
+                      button: true,
                       child: OutlinedButton.icon(
                         onPressed: (_canUndo && !_isBusy) ? _handleUndo : null,
                         style: OutlinedButton.styleFrom(
