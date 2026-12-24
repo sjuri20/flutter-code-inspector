@@ -21,7 +21,6 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 // ---------------------------------------------------------------------------
 // CLI & Environment Configuration
@@ -32,6 +31,12 @@ function getArgValue(prefix) {
   const found = argv.find((arg) => arg.startsWith(`${prefix}=`));
   return found ? found.slice(prefix.length + 1) : undefined;
 }
+
+const PROJECT_ROOT = path.resolve(
+  getArgValue('--project-root') ??
+    process.env.INSPECTOR_PROJECT_ROOT ??
+    path.resolve(__dirname, '..'),
+);
 
 let autoReloadEnabled =
   argv.includes('--auto-reload') ||
