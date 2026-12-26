@@ -111,6 +111,7 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
 
   bool _inspectMode = false;
   bool _panelOpen = false;
+  bool _detachedMode = false;
   bool _isLoadingSnippet = false;
   bool _isSaving = false;
   bool _isAiEditing = false;
@@ -133,6 +134,8 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
 
   _StatusBanner? _banner;
   Timer? _bannerTimer;
+  String? _detachedToast;
+  Timer? _detachedToastTimer;
 
   // Floating toggle button offset from bottom-right corner
   Offset _fabBottomRightOffset = const Offset(16, 16);
@@ -156,6 +159,7 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
   @override
   void dispose() {
     _bannerTimer?.cancel();
+    _detachedToastTimer?.cancel();
     _codeFocusNode.dispose();
     _aiFocusNode.dispose();
     _codeController.dispose();
@@ -188,6 +192,40 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
         setState(() => _banner = null);
       }
     });
+  }
+
+  void _showDetachedToast(
+    String message, {
+    Duration duration = const Duration(milliseconds: 2200),
+  }) {
+    _detachedToastTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _detachedToast = message);
+    _detachedToastTimer = Timer(duration, () {
+      if (mounted) {
+        setState(() => _detachedToast = null);
+      }
+    });
+  }
+
+  Future<void> _openDetachedWindow({bool force = false}) async {
+    try {
+      final res = await _requestJson('POST', '/open-ui', <String, dynamic>{
+        'force': force,
+      });
+      if (!mounted) return;
+      setState(() {
+        _serverReachable = true;
+        _detachedMode = true;
+        _panelOpen = false;
+      });
+      final url = res['ui_url']?.toString() ?? res['url']?.toString() ?? '${widget.serverUrl}/ui';
+      _showDetachedToast('별도 창 연동됨 · $url', duration: const Duration(seconds: 3));
+    } catch (e) {
+      if (!mounted) return;
+      _showDetachedToast('별도 창 열기 실패: $e', duration: const Duration(seconds: 4));
+      _showBanner('별도 창 열기 실패: $e', tone: _BannerTone.error, duration: const Duration(seconds: 5));
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -426,7 +464,9 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
     final int reqSeq = ++_extractRequestSeq;
     setState(() {
       _selectedTarget = target;
-      _panelOpen = true;
+      if (!_detachedMode) {
+        _panelOpen = true;
+      }
       _isLoadingSnippet = true;
       _activeFilePath = target.filePath;
       _activeRelativePath = target.relativePath;
@@ -435,10 +475,24 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
     });
 
     try {
+      final ancestorsPayload = target.ancestors
+          .map(
+            (a) => <String, dynamic>{
+              'widget_name': a.widgetName,
+              'file_path': a.filePath,
+              'relative_path': a.relativePath,
+              'line': a.line,
+              if (a.column != null) 'column': a.column,
+            },
+          )
+          .toList(growable: false);
+
       final res = await _requestJson('POST', '/extract', <String, dynamic>{
         'file_path': target.filePath,
         'line_number': target.line,
         if (target.column != null) 'column': target.column,
+        'widget_name': target.widgetName,
+        'ancestors': ancestorsPayload,
       });
 
       if (!mounted || reqSeq != _extractRequestSeq) return;
@@ -453,9 +507,19 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
         _canUndo = res['can_undo'] == true;
         _autoReloadEnabled = res['auto_reload'] == true;
       });
+
+      if (_detachedMode) {
+        _showDetachedToast(
+          '별도 창 전송 · ${target.widgetName} (${_activeRelativePath ?? target.relativePath}:$_startLine)',
+        );
+      }
     } catch (e) {
       if (!mounted || reqSeq != _extractRequestSeq) return;
-      _showBanner(e.toString(), tone: _BannerTone.error, duration: const Duration(seconds: 6));
+      if (_detachedMode) {
+        _showDetachedToast('추출 실패: $e', duration: const Duration(seconds: 4));
+      } else {
+        _showBanner(e.toString(), tone: _BannerTone.error, duration: const Duration(seconds: 6));
+      }
     } finally {
       if (mounted && reqSeq == _extractRequestSeq) {
         setState(() => _isLoadingSnippet = false);
@@ -643,7 +707,7 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
               child: CustomPaint(
                 painter: _InspectorHighlightPainter(
                   hovered: _inspectMode ? _hoveredTarget : null,
-                  selected: _panelOpen ? _selectedTarget : null,
+                  selected: (_panelOpen || _detachedMode) ? _selectedTarget : null,
                 ),
                 size: Size.infinite,
               ),
@@ -830,6 +894,46 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
               ),
             ),
 
+          // 5.5 Detached mode mini toast pill
+          if (_detachedToast != null)
+            Positioned(
+              right: 16,
+              bottom: 64,
+              child: IgnorePointer(
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxWidth: (screenSize.width - 32).clamp(200.0, 420.0),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: const Color(0xEE09090B),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.7),
+                    ),
+                    boxShadow: const <BoxShadow>[
+                      BoxShadow(
+                        color: Color(0x55000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    _detachedToast!,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFD1FAE5),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: 'Menlo',
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
           // 6. Floating Bottom-Right [Inspect] Toggle Pill (draggable)
           Positioned(
             right: _fabBottomRightOffset.dx,
@@ -859,7 +963,55 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (_selectedTarget != null && !_panelOpen) ...<Widget>[
+          if (_detachedMode) ...<Widget>[
+            Semantics(
+              label: '앱 내장 편집기 패널로 복귀',
+              button: true,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  setState(() {
+                    _detachedMode = false;
+                    if (_selectedTarget != null) {
+                      _panelOpen = true;
+                    }
+                  });
+                },
+                child: Container(
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 11),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF064E3B).withValues(alpha: 0.88),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: const Color(0xFF10B981)),
+                    boxShadow: const <BoxShadow>[
+                      BoxShadow(
+                        color: Color(0x44000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.dock_rounded, size: 14, color: Color(0xFFA7F3D0)),
+                      SizedBox(width: 5),
+                      Text(
+                        '내장',
+                        style: TextStyle(
+                          color: Color(0xFFA7F3D0),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ] else if (_selectedTarget != null && !_panelOpen) ...<Widget>[
             Semantics(
               label: '코드 편집 패널 다시 열기',
               button: true,
@@ -899,8 +1051,60 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
           ],
+          Semantics(
+            label: _detachedMode ? '별도 인스펙터 창 다시 열기' : '별도 창으로 인스펙터 열기',
+            button: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => _openDetachedWindow(force: _detachedMode),
+              child: Container(
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF18181B),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: _detachedMode
+                        ? const Color(0xFF38BDF8)
+                        : const Color(0xFF3F3F46),
+                  ),
+                  boxShadow: const <BoxShadow>[
+                    BoxShadow(
+                      color: Color(0x44000000),
+                      blurRadius: 12,
+                      offset: Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.open_in_new_rounded,
+                      size: 14,
+                      color: _detachedMode
+                          ? const Color(0xFF7DD3FC)
+                          : const Color(0xFFE4E4E7),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '새 창',
+                      style: TextStyle(
+                        color: _detachedMode
+                            ? const Color(0xFF7DD3FC)
+                            : const Color(0xFFE4E4E7),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
           InkWell(
             borderRadius: BorderRadius.circular(999),
             onTap: _toggleInspectMode,
@@ -1122,6 +1326,17 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
                           ),
                         ),
                         const SizedBox(width: 4),
+                        Semantics(
+                          label: '별도 창으로 분리',
+                          button: true,
+                          child: IconButton(
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 16,
+                            color: const Color(0xFFA1A1AA),
+                            onPressed: () => _openDetachedWindow(),
+                            icon: const Icon(Icons.open_in_new_rounded),
+                          ),
+                        ),
                         Semantics(
                           label: '다른 위젯 선택',
                           button: true,

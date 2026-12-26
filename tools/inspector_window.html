@@ -1,0 +1,965 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flutter Visual Code Inspector</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface: #121215;
+      --surface-2: #18181b;
+      --border: #27272a;
+      --border-strong: #3f3f46;
+      --text: #fafafa;
+      --text-muted: #a1a1aa;
+      --text-dim: #71717a;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.22);
+      --accent-blue: #93c5fd;
+      --violet: #7c3aed;
+      --violet-hover: #6d28d9;
+      --amber: #fbbf24;
+      --amber-border: #d97706;
+      --amber-soft: rgba(120, 53, 15, 0.28);
+      --green: #10b981;
+      --green-soft: rgba(6, 95, 70, 0.45);
+      --red: #ef4444;
+      --red-soft: rgba(127, 29, 29, 0.55);
+      --sky: #38bdf8;
+      --mono: "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      overflow: hidden;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+
+    /* Header */
+    .header {
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .widget-badge {
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: var(--primary-soft);
+      border: 1px solid rgba(59, 130, 246, 0.55);
+      color: var(--accent-blue);
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--border);
+      color: #d4d4d8;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      transition: background 120ms, border-color 120ms;
+    }
+
+    .pill:hover:not(:disabled) {
+      border-color: #52525b;
+      background: #2f2f35;
+    }
+
+    .pill:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .pill.auto-on {
+      background: var(--green-soft);
+      border-color: rgba(16, 185, 129, 0.5);
+    }
+
+    .pill.reload-btn {
+      background: #1e293b;
+      border-color: rgba(56, 189, 248, 0.45);
+      color: #bae6fd;
+    }
+
+    .pill.reload-btn:hover:not(:disabled) {
+      background: #24344c;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .dot.ok { background: var(--green); }
+    .dot.err { background: var(--red); }
+
+    .spacer { flex: 1; }
+
+    .conn-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      min-height: 18px;
+    }
+
+    .meta-path {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dirty-tag {
+      display: none;
+      color: var(--amber);
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .dirty-tag.visible { display: inline; }
+
+    .breadcrumbs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+
+    .breadcrumbs:empty { display: none; }
+
+    .crumb {
+      padding: 2px 7px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .crumb:hover { border-color: #52525b; color: var(--text); }
+
+    .crumb.active {
+      background: var(--border);
+      border-color: #52525b;
+      color: var(--text);
+      cursor: default;
+    }
+
+    .crumb-sep {
+      color: #52525b;
+      font-size: 12px;
+      user-select: none;
+    }
+
+    /* Status Banner */
+    .banner {
+      display: none;
+      padding: 8px 14px;
+      font-size: 12px;
+      font-weight: 500;
+      border-bottom: 1px solid transparent;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .banner.visible { display: flex; }
+    .banner.info { background: rgba(30, 58, 138, 0.55); border-color: rgba(59, 130, 246, 0.55); color: #bfdbfe; }
+    .banner.success { background: rgba(6, 78, 59, 0.65); border-color: rgba(16, 185, 129, 0.55); color: #a7f3d0; }
+    .banner.warning { background: rgba(120, 53, 15, 0.65); border-color: rgba(245, 158, 11, 0.55); color: #fde68a; }
+    .banner.error { background: var(--red-soft); border-color: rgba(239, 68, 68, 0.65); color: #fecaca; }
+
+    /* Editor Body */
+    .editor-wrap {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+      background: var(--bg);
+      padding: 10px;
+    }
+
+    .empty-state {
+      flex: 1;
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px;
+      gap: 10px;
+      color: var(--text-muted);
+    }
+
+    .empty-state h2 {
+      margin: 0;
+      font-size: 15px;
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .empty-state p {
+      margin: 0;
+      max-width: 380px;
+      line-height: 1.55;
+      font-size: 12.5px;
+    }
+
+    .project-chip {
+      margin-top: 4px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .code-box {
+      flex: 1;
+      display: none;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #111114;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .code-box.visible { display: flex; }
+    .code-box:focus-within { border-color: #3b82f6; }
+
+    .gutter {
+      width: 48px;
+      padding: 12px 8px 12px 4px;
+      background: #0d0d10;
+      border-right: 1px solid var(--border);
+      color: #52525b;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      text-align: right;
+      user-select: none;
+      overflow: hidden;
+      white-space: pre;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .code-textarea {
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      outline: none;
+      resize: none;
+      padding: 12px;
+      background: transparent;
+      color: #f4f4f5;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      tab-size: 2;
+      white-space: pre;
+      overflow: auto;
+    }
+
+    /* Action Row */
+    .action-bar {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 9px 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 13px;
+      border-radius: 8px;
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background 120ms, border-color 120ms, opacity 120ms;
+    }
+
+    .btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+
+    .btn-undo {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+    .btn-undo:hover:not(:disabled) { background: rgba(120, 53, 15, 0.45); }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: var(--border-strong);
+      color: #d4d4d8;
+    }
+    .btn-ghost:hover:not(:disabled) { background: var(--border); }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #ffffff;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+
+    .btn-ai {
+      background: var(--violet);
+      color: #ffffff;
+      height: 36px;
+      white-space: nowrap;
+    }
+    .btn-ai:hover:not(:disabled) { background: var(--violet-hover); }
+
+    /* AI Section */
+    .ai-bar {
+      background: var(--surface-2);
+      border-top: 1px solid var(--border);
+      padding: 10px 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .ai-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #d4d4d8;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ai-label span.spark { color: #a78bfa; }
+
+    .ai-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .ai-input {
+      flex: 1;
+      height: 36px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      outline: none;
+    }
+
+    .ai-input:focus { border-color: #8b5cf6; }
+    .ai-input::placeholder { color: var(--text-dim); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-top">
+        <span id="widgetBadge" class="widget-badge">대기 중</span>
+        <button id="autoReloadBtn" class="pill" title="저장 시 자동 Hot Reload ON/OFF 전환">
+          <span id="autoReloadDot" class="dot"></span>
+          <span id="autoReloadLabel">Manual Reload</span>
+        </button>
+        <button id="reloadBtn" class="pill reload-btn" title="수동 Hot Reload (r)">⚡ 반영 (r)</button>
+        <button id="restartBtn" class="pill" title="Hot Restart (R)">↻ 재시작 (R)</button>
+        <div class="spacer"></div>
+        <span class="conn-badge">
+          <span id="sseDot" class="dot"></span>
+          <span id="sseLabel">연결 중...</span>
+        </span>
+      </div>
+      <div class="meta-row">
+        <span id="fileMeta" class="meta-path">앱에서 [Inspect] 모드로 위젯을 클릭하세요</span>
+        <span id="dirtyTag" class="dirty-tag">● 수정됨</span>
+      </div>
+      <div id="breadcrumbs" class="breadcrumbs"></div>
+    </header>
+
+    <div id="banner" class="banner"></div>
+
+    <main class="editor-wrap">
+      <div id="emptyState" class="empty-state">
+        <h2>별도 인스펙터 창 준비 완료</h2>
+        <p>
+          Flutter 앱에서 <strong>[Inspect]</strong> 버튼을 누르고 편집할 위젯을 클릭하면
+          해당 Dart 코드 블록이 이 창에 실시간으로 표시됩니다.
+        </p>
+        <div id="projectChip" class="project-chip"></div>
+      </div>
+
+      <div id="codeBox" class="code-box">
+        <div id="gutter" class="gutter">1</div>
+        <textarea
+          id="codeEditor"
+          class="code-textarea"
+          spellcheck="false"
+          autocorrect="off"
+          autocapitalize="off"
+          autocomplete="off"
+        ></textarea>
+      </div>
+    </main>
+
+    <div class="action-bar">
+      <button id="undoBtn" class="btn btn-undo" disabled>↩ 실행 취소 (Undo)</button>
+      <button id="refreshBtn" class="btn btn-ghost" disabled title="디스크의 현재 코드 다시 읽기">새로고침</button>
+      <div class="spacer"></div>
+      <button id="saveBtn" class="btn btn-primary" disabled>저장 및 반영 (⌘S)</button>
+    </div>
+
+    <section class="ai-bar">
+      <div class="ai-label"><span class="spark">✦</span> AI 위젯 수정 (codex exec)</div>
+      <div class="ai-row">
+        <input
+          id="aiInput"
+          class="ai-input"
+          type="text"
+          placeholder="예: 여백을 20으로 늘리고 둥근 모서리와 그림자 추가해 줘"
+          disabled
+        />
+        <button id="aiBtn" class="btn btn-ai" disabled>AI 적용</button>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const els = {
+      widgetBadge: document.getElementById('widgetBadge'),
+      autoReloadBtn: document.getElementById('autoReloadBtn'),
+      autoReloadDot: document.getElementById('autoReloadDot'),
+      autoReloadLabel: document.getElementById('autoReloadLabel'),
+      reloadBtn: document.getElementById('reloadBtn'),
+      restartBtn: document.getElementById('restartBtn'),
+      sseDot: document.getElementById('sseDot'),
+      sseLabel: document.getElementById('sseLabel'),
+      fileMeta: document.getElementById('fileMeta'),
+      dirtyTag: document.getElementById('dirtyTag'),
+      breadcrumbs: document.getElementById('breadcrumbs'),
+      banner: document.getElementById('banner'),
+      emptyState: document.getElementById('emptyState'),
+      projectChip: document.getElementById('projectChip'),
+      codeBox: document.getElementById('codeBox'),
+      gutter: document.getElementById('gutter'),
+      codeEditor: document.getElementById('codeEditor'),
+      undoBtn: document.getElementById('undoBtn'),
+      refreshBtn: document.getElementById('refreshBtn'),
+      saveBtn: document.getElementById('saveBtn'),
+      aiInput: document.getElementById('aiInput'),
+      aiBtn: document.getElementById('aiBtn'),
+    };
+
+    const state = {
+      selection: null,
+      savedCode: '',
+      canUndo: false,
+      autoReload: false,
+      canReload: false,
+      busy: false,
+      bannerTimer: null,
+    };
+
+    function showBanner(message, tone = 'info', durationMs = 4500) {
+      clearTimeout(state.bannerTimer);
+      els.banner.className = `banner visible ${tone}`;
+      els.banner.textContent = message;
+      if (durationMs > 0) {
+        state.bannerTimer = setTimeout(() => {
+          els.banner.className = 'banner';
+        }, durationMs);
+      }
+    }
+
+    function updateGutter() {
+      const start = state.selection?.start_line ?? 1;
+      const count = els.codeEditor.value.split('\n').length;
+      const lines = [];
+      for (let i = 0; i < count; i += 1) {
+        lines.push(String(start + i));
+      }
+      els.gutter.textContent = lines.join('\n');
+    }
+
+    function updateDirtyIndicator() {
+      const isDirty = Boolean(state.selection) && els.codeEditor.value !== state.savedCode;
+      els.dirtyTag.classList.toggle('visible', isDirty);
+    }
+
+    function updateControls() {
+      const hasSel = Boolean(state.selection);
+      const disabled = state.busy || !hasSel;
+
+      els.codeEditor.disabled = disabled;
+      els.saveBtn.disabled = disabled;
+      els.refreshBtn.disabled = disabled;
+      els.aiInput.disabled = disabled;
+      els.aiBtn.disabled = disabled;
+      els.undoBtn.disabled = state.busy || !state.canUndo;
+      els.reloadBtn.disabled = state.busy || !state.canReload;
+      els.restartBtn.disabled = state.busy || !state.canReload;
+
+      els.autoReloadBtn.classList.toggle('auto-on', state.autoReload);
+      els.autoReloadDot.className = `dot ${state.autoReload ? 'ok' : ''}`;
+      els.autoReloadLabel.textContent = state.autoReload ? 'Auto Reload' : 'Manual Reload';
+    }
+
+    function renderBreadcrumbs() {
+      els.breadcrumbs.innerHTML = '';
+      const sel = state.selection;
+      const ancestors = Array.isArray(sel?.ancestors) ? sel.ancestors : [];
+      if (ancestors.length <= 1) return;
+
+      ancestors.forEach((item, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement('span');
+          sep.className = 'crumb-sep';
+          sep.textContent = '›';
+          els.breadcrumbs.appendChild(sep);
+        }
+
+        const btn = document.createElement('button');
+        const isActive =
+          item.file_path === sel.file_path &&
+          item.line === sel.start_line &&
+          item.widget_name === sel.widget_name;
+        btn.className = `crumb ${isActive ? 'active' : ''}`;
+        btn.textContent = `${item.widget_name}:${item.line}`;
+        btn.disabled = isActive || state.busy;
+        btn.addEventListener('click', () => selectAncestor(item, ancestors));
+        els.breadcrumbs.appendChild(btn);
+      });
+    }
+
+    function applyServerState(payload, { forceEditorSync = false } = {}) {
+      if (payload.project_root) {
+        els.projectChip.textContent = payload.project_root;
+      }
+      if (typeof payload.can_undo === 'boolean') state.canUndo = payload.can_undo;
+      if (typeof payload.auto_reload === 'boolean') state.autoReload = payload.auto_reload;
+      if (typeof payload.can_reload === 'boolean') state.canReload = payload.can_reload;
+
+      if (payload.selection) {
+        const prev = state.selection;
+        const next = payload.selection;
+        const selectionChanged =
+          !prev ||
+          prev.file_path !== next.file_path ||
+          prev.start_line !== next.start_line ||
+          prev.end_line !== next.end_line ||
+          prev.updated_at !== next.updated_at;
+
+        state.selection = next;
+        els.emptyState.style.display = 'none';
+        els.codeBox.classList.add('visible');
+
+        els.widgetBadge.textContent = next.widget_name || 'Widget';
+        els.fileMeta.textContent = `${next.relative_path}  L${next.start_line}–L${next.end_line}`;
+        document.title = `${next.widget_name || 'Widget'} · Inspector`;
+
+        if (selectionChanged || forceEditorSync) {
+          els.codeEditor.value = next.code ?? '';
+          state.savedCode = next.code ?? '';
+          els.codeEditor.scrollTop = 0;
+          els.gutter.scrollTop = 0;
+          updateGutter();
+          updateDirtyIndicator();
+        }
+        renderBreadcrumbs();
+      }
+
+      updateControls();
+    }
+
+    async function apiPost(path, body = {}) {
+      const res = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    async function selectAncestor(item, ancestors) {
+      if (state.busy) return;
+      state.busy = true;
+      updateControls();
+      try {
+        const res = await apiPost('/extract', {
+          file_path: item.file_path,
+          line_number: item.line,
+          column: item.column,
+          widget_name: item.widget_name,
+          ancestors,
+        });
+        applyServerState({
+          selection: {
+            widget_name: item.widget_name,
+            file_path: res.file_path,
+            relative_path: res.relative_path,
+            start_line: res.start_line,
+            end_line: res.end_line,
+            code: res.code,
+            ancestors,
+            updated_at: Date.now(),
+          },
+          can_undo: res.can_undo,
+          auto_reload: res.auto_reload,
+        }, { forceEditorSync: true });
+      } catch (err) {
+        showBanner(`위젯 코드 로드 실패: ${err.message}`, 'error', 6000);
+      } finally {
+        state.busy = false;
+        updateControls();
+      }
+    }
+
+    async function handleSave() {
+      const sel = state.selection;
+      if (!sel || state.busy) return;
+      state.busy = true;
+      updateControls();
+      try {
+        const res = await apiPost('/save', {
+          file_path: sel.file_path,
+          start_line: sel.start_line,
+          end_line: sel.end_line,
+          new_code: els.codeEditor.value,
+        });
+        state.selection = {
+          ...sel,
+          start_line: res.start_line,
+          end_line: res.end_line,
+          code: res.code,
+          updated_at: Date.now(),
+        };
+        state.savedCode = res.code;
+        state.canUndo = res.can_undo === true;
+        els.fileMeta.textContent = `${res.relative_path}  L${res.start_line}–L${res.end_line}`;
+        updateGutter();
+        updateDirtyIndicator();
+
+        const reloaded = res.hot_reload?.triggered === true;
+        showBanner(
+          reloaded
+            ? '저장 완료 · 자동 Hot Reload가 반영되었습니다.'
+            : '저장 완료 · 상단 [반영 (r)] 버튼이나 터미널에서 Hot Reload를 실행하세요.',
+          'success',
+        );
+      } catch (err) {
+        showBanner(`저장 실패: ${err.message}`, 'error', 6500);
+      } finally {
+        state.busy = false;
+        updateControls();
+      }
+    }
+
+    async function handleAiEdit() {
+      const sel = state.selection;
+      const prompt = els.aiInput.value.trim();
+      if (!sel || state.busy) return;
+      if (!prompt) {
+        showBanner('AI에게 요청할 수정 지시문을 입력해 주세요.', 'warning');
+        els.aiInput.focus();
+        return;
+      }
+
+      state.busy = true;
+      updateControls();
+      showBanner('Codex가 해당 위젯 코드 블록을 분석·수정 중입니다...', 'info', 0);
+
+      try {
+        const res = await apiPost('/ai-edit', {
+          file_path: sel.file_path,
+          start_line: sel.start_line,
+          end_line: sel.end_line,
+          prompt,
+          current_code: els.codeEditor.value,
+        });
+        state.selection = {
+          ...sel,
+          start_line: res.start_line,
+          end_line: res.end_line,
+          code: res.code,
+          updated_at: Date.now(),
+        };
+        els.codeEditor.value = res.code;
+        state.savedCode = res.code;
+        state.canUndo = res.can_undo === true;
+        els.aiInput.value = '';
+        els.fileMeta.textContent = `${res.relative_path}  L${res.start_line}–L${res.end_line}`;
+        updateGutter();
+        updateDirtyIndicator();
+
+        const reloaded = res.hot_reload?.triggered === true;
+        const summary = res.summary || 'AI 코드 수정이 저장되었습니다.';
+        showBanner(reloaded ? `${summary} (자동 Hot Reload 완료)` : summary, 'success', 5500);
+      } catch (err) {
+        showBanner(`AI 수정 실패: ${err.message}`, 'error', 7000);
+      } finally {
+        state.busy = false;
+        updateControls();
+      }
+    }
+
+    async function handleUndo() {
+      if (!state.canUndo || state.busy) return;
+      state.busy = true;
+      updateControls();
+      try {
+        const res = await apiPost('/undo', {
+          file_path: state.selection?.file_path,
+          line_number: state.selection?.start_line,
+        });
+        state.canUndo = res.can_undo === true;
+        if (res.code != null && state.selection) {
+          state.selection = {
+            ...state.selection,
+            start_line: res.start_line,
+            end_line: res.end_line,
+            code: res.code,
+            updated_at: Date.now(),
+          };
+          els.codeEditor.value = res.code;
+          state.savedCode = res.code;
+          els.fileMeta.textContent = `${res.relative_path}  L${res.start_line}–L${res.end_line}`;
+          updateGutter();
+          updateDirtyIndicator();
+        }
+        const reloaded = res.hot_reload?.triggered === true;
+        showBanner(
+          reloaded
+            ? '직전 코드로 복원되었습니다 · 자동 Hot Reload 완료'
+            : '직전 코드로 복원되었습니다',
+          'success',
+        );
+      } catch (err) {
+        showBanner(`복원 실패: ${err.message}`, 'error', 6000);
+      } finally {
+        state.busy = false;
+        updateControls();
+      }
+    }
+
+    async function handleRefresh() {
+      const sel = state.selection;
+      if (!sel || state.busy) return;
+      state.busy = true;
+      updateControls();
+      try {
+        const res = await apiPost('/extract', {
+          file_path: sel.file_path,
+          line_number: sel.start_line,
+          widget_name: sel.widget_name,
+          ancestors: sel.ancestors,
+        });
+        applyServerState({
+          selection: {
+            ...sel,
+            start_line: res.start_line,
+            end_line: res.end_line,
+            code: res.code,
+            updated_at: Date.now(),
+          },
+          can_undo: res.can_undo,
+          auto_reload: res.auto_reload,
+        }, { forceEditorSync: true });
+        showBanner('파일에서 최신 코드를 다시 불러왔습니다.', 'info', 2500);
+      } catch (err) {
+        showBanner(`새로고침 실패: ${err.message}`, 'error');
+      } finally {
+        state.busy = false;
+        updateControls();
+      }
+    }
+
+    async function handleToggleAutoReload() {
+      try {
+        const res = await apiPost('/settings', { auto_reload: !state.autoReload });
+        state.autoReload = res.auto_reload === true;
+        state.canReload = res.can_reload === true;
+        updateControls();
+        showBanner(
+          state.autoReload
+            ? '자동 반영(Auto Reload)이 켜졌습니다.'
+            : '수동 반영(Manual Reload) 모드로 전환되었습니다.',
+          'info',
+          3000,
+        );
+      } catch (err) {
+        showBanner(`설정 변경 실패: ${err.message}`, 'error');
+      }
+    }
+
+    async function handleReload(mode) {
+      if (state.busy) return;
+      state.busy = true;
+      updateControls();
+      try {
+        const res = await apiPost('/reload', { mode });
+        showBanner(res.message || '신호를 전송했습니다.', 'success', 3000);
+      } catch (err) {
+        showBanner(`반영 실패: ${err.message}`, 'warning', 5000);
+      } finally {
+        state.busy = false;
+        updateControls();
+      }
+    }
+
+    // Editor ergonomics: line numbers, scroll sync, Tab = 2 spaces, Cmd/Ctrl+S = Save
+    els.codeEditor.addEventListener('input', () => {
+      updateGutter();
+      updateDirtyIndicator();
+    });
+
+    els.codeEditor.addEventListener('scroll', () => {
+      els.gutter.scrollTop = els.codeEditor.scrollTop;
+    });
+
+    els.codeEditor.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const start = els.codeEditor.selectionStart;
+        const end = els.codeEditor.selectionEnd;
+        const val = els.codeEditor.value;
+        els.codeEditor.value = `${val.slice(0, start)}  ${val.slice(end)}`;
+        els.codeEditor.selectionStart = els.codeEditor.selectionEnd = start + 2;
+        updateGutter();
+        updateDirtyIndicator();
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSave();
+      }
+    });
+
+    els.saveBtn.addEventListener('click', handleSave);
+    els.undoBtn.addEventListener('click', handleUndo);
+    els.refreshBtn.addEventListener('click', handleRefresh);
+    els.aiBtn.addEventListener('click', handleAiEdit);
+    els.aiInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        handleAiEdit();
+      }
+    });
+    els.autoReloadBtn.addEventListener('click', handleToggleAutoReload);
+    els.reloadBtn.addEventListener('click', () => handleReload('reload'));
+    els.restartBtn.addEventListener('click', () => handleReload('restart'));
+
+    // Connect SSE for live updates from Flutter app clicks
+    function connectSse() {
+      const es = new EventSource('/events');
+      es.onopen = () => {
+        els.sseDot.className = 'dot ok';
+        els.sseLabel.textContent = '실시간 연동';
+      };
+      es.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          applyServerState(data, { forceEditorSync: data.type === 'extract' || data.type === 'undo' || data.type === 'ai-edit' });
+        } catch {
+          // ignore malformed event
+        }
+      };
+      es.onerror = () => {
+        els.sseDot.className = 'dot err';
+        els.sseLabel.textContent = '재연결 중...';
+      };
+    }
+
+    // Initial state bootstrap + SSE
+    fetch('/state')
+      .then((r) => r.json())
+      .then((data) => applyServerState(data, { forceEditorSync: true }))
+      .catch(() => {})
+      .finally(connectSse);
+  </script>
+</body>
+</html>

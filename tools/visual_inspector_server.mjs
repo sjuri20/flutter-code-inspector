@@ -44,8 +44,10 @@ let autoReloadEnabled =
   process.env.AUTO_RELOAD === '1';
 
 const WITH_FLUTTER = argv.includes('--with-flutter');
+const OPEN_UI_ON_START = argv.includes('--open-ui');
 const FLUTTER_DEVICE = getArgValue('--device') ?? (process.platform === 'darwin' ? 'macos' : 'chrome');
 const FLUTTER_WEB_PORT = getArgValue('--web-port');
+const UI_HTML_PATH = path.join(__dirname, 'inspector_window.html');
 
 const PORT = Number(
   getArgValue('--port') ?? process.env.INSPECTOR_PORT ?? process.env.PORT ?? 3030,
@@ -148,6 +150,78 @@ function canUndo() {
 }
 
 loadBackupFromDisk();
+
+// ---------------------------------------------------------------------------
+// Standalone Window State & Server-Sent Events (SSE)
+// ---------------------------------------------------------------------------
+let currentSelection = null;
+const sseClients = new Set();
+
+function buildStateSnapshot(type = 'state') {
+  return {
+    ok: true,
+    type,
+    project_root: PROJECT_ROOT,
+    auto_reload: autoReloadEnabled,
+    can_reload: canReloadFlutter(),
+    managed_flutter: isManagedFlutterRunning(),
+    can_undo: canUndo(),
+    backup_file: lastBackup ? toDisplayRelativePath(lastBackup.file_path) : null,
+    ui_url: `http://${HOST}:${PORT}/ui`,
+    connected_windows: sseClients.size,
+    selection: currentSelection,
+  };
+}
+
+function broadcastState(type = 'state') {
+  if (sseClients.size === 0) return;
+  const payload = `data: ${JSON.stringify(buildStateSnapshot(type))}\n\n`;
+  for (const clientRes of sseClients) {
+    try {
+      clientRes.write(payload);
+    } catch {
+      sseClients.delete(clientRes);
+    }
+  }
+}
+
+function openStandaloneWindow() {
+  const url = `http://${HOST}:${PORT}/ui`;
+
+  if (process.platform === 'darwin') {
+    const chromeCandidates = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ];
+    const browserBin = chromeCandidates.find((p) => fs.existsSync(p));
+    if (browserBin) {
+      const child = spawn(
+        browserBin,
+        [`--app=${url}`, '--window-size=640,860'],
+        { detached: true, stdio: 'ignore' },
+      );
+      child.unref();
+      return { opened: true, mode: 'app_window', url };
+    }
+    const child = spawn('open', [url], { detached: true, stdio: 'ignore' });
+    child.unref();
+    return { opened: true, mode: 'default_browser', url };
+  }
+
+  if (process.platform === 'win32') {
+    const child = spawn('cmd.exe', ['/c', 'start', '', url], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    return { opened: true, mode: 'default_browser', url };
+  }
+
+  const child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+  child.unref();
+  return { opened: true, mode: 'default_browser', url };
+}
 
 // ---------------------------------------------------------------------------
 // Hot Reload (managed Flutter stdin or SIGUSR1 PID file)
@@ -823,11 +897,36 @@ async function handleExtract(body) {
 
   const content = await fsp.readFile(filePath, 'utf8');
   const extracted = extractWidgetBlock(content, lineNumber, columnNumber);
+  const relativePath = toDisplayRelativePath(filePath);
+
+  const ancestors = Array.isArray(body.ancestors)
+    ? body.ancestors
+    : currentSelection?.file_path === filePath
+      ? currentSelection.ancestors ?? []
+      : [];
+
+  currentSelection = {
+    widget_name:
+      typeof body.widget_name === 'string' && body.widget_name.trim()
+        ? body.widget_name.trim()
+        : currentSelection?.file_path === filePath &&
+            currentSelection?.start_line === extracted.start_line
+          ? currentSelection.widget_name
+          : 'Widget',
+    file_path: filePath,
+    relative_path: relativePath,
+    start_line: extracted.start_line,
+    end_line: extracted.end_line,
+    code: extracted.code,
+    ancestors,
+    updated_at: Date.now(),
+  };
+  broadcastState('extract');
 
   return {
     ok: true,
     file_path: filePath,
-    relative_path: toDisplayRelativePath(filePath),
+    relative_path: relativePath,
     start_line: extracted.start_line,
     end_line: extracted.end_line,
     total_lines: extracted.total_lines,
@@ -868,14 +967,26 @@ async function handleSave(body) {
   await fsp.writeFile(filePath, updatedContent, 'utf8');
   const hotReload = await triggerHotReload();
 
+  const relativePath = toDisplayRelativePath(filePath);
+  if (currentSelection && currentSelection.file_path === filePath) {
+    currentSelection = {
+      ...currentSelection,
+      start_line: startLine,
+      end_line: newEndLine,
+      code: normalizedCode,
+      updated_at: Date.now(),
+    };
+  }
+  broadcastState('save');
+
   console.log(
-    `[inspector] Saved ${toDisplayRelativePath(filePath)} (${startLine}..${endLine} -> ${startLine}..${newEndLine})`,
+    `[inspector] Saved ${relativePath} (${startLine}..${endLine} -> ${startLine}..${newEndLine})`,
   );
 
   return {
     ok: true,
     file_path: filePath,
-    relative_path: toDisplayRelativePath(filePath),
+    relative_path: relativePath,
     start_line: startLine,
     end_line: newEndLine,
     code: normalizedCode,
@@ -946,6 +1057,17 @@ async function handleAiEdit(body) {
   await fsp.writeFile(filePath, updatedContent, 'utf8');
   const hotReload = await triggerHotReload();
 
+  if (currentSelection && currentSelection.file_path === filePath) {
+    currentSelection = {
+      ...currentSelection,
+      start_line: startLine,
+      end_line: newEndLine,
+      code: normalizedCode,
+      updated_at: Date.now(),
+    };
+  }
+  broadcastState('ai-edit');
+
   console.log(
     `[inspector] AI edit applied to ${relativePath} (${startLine}..${endLine} -> ${startLine}..${newEndLine})`,
   );
@@ -990,6 +1112,21 @@ async function handleUndo(body) {
   }
 
   const relativePath = toDisplayRelativePath(backup.file_path);
+  if (
+    restoredSnippet &&
+    currentSelection &&
+    currentSelection.file_path === backup.file_path
+  ) {
+    currentSelection = {
+      ...currentSelection,
+      start_line: restoredSnippet.start_line,
+      end_line: restoredSnippet.end_line,
+      code: restoredSnippet.code,
+      updated_at: Date.now(),
+    };
+  }
+  broadcastState('undo');
+
   console.log(`[inspector] Restored backup for ${relativePath}`);
 
   return {
@@ -1021,6 +1158,63 @@ const server = http.createServer(async (req, res) => {
   const pathname = reqUrl.pathname;
 
   try {
+    if (req.method === 'GET' && (pathname === '/' || pathname === '/ui')) {
+      const html = await fsp.readFile(UI_HTML_PATH, 'utf8');
+      setCorsHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(html),
+        'Cache-Control': 'no-store',
+      });
+      res.end(html);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/state') {
+      sendJson(res, 200, buildStateSnapshot('state'));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/events') {
+      setCorsHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      });
+      sseClients.add(res);
+      res.write(`data: ${JSON.stringify(buildStateSnapshot('init'))}\n\n`);
+      const heartbeat = setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          clearInterval(heartbeat);
+          sseClients.delete(res);
+        }
+      }, 20_000);
+      req.on('close', () => {
+        clearInterval(heartbeat);
+        sseClients.delete(res);
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/open-ui') {
+      const body = await readJsonBody(req);
+      const alreadyOpen = sseClients.size > 0;
+      const shouldLaunch = !alreadyOpen || body.force === true;
+      const launch = shouldLaunch
+        ? openStandaloneWindow()
+        : { opened: false, mode: 'already_open', url: `http://${HOST}:${PORT}/ui` };
+      sendJson(res, 200, {
+        ok: true,
+        already_open: alreadyOpen,
+        connected_windows: sseClients.size,
+        ...launch,
+      });
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/health') {
       sendJson(res, 200, {
         ok: true,
@@ -1032,6 +1226,8 @@ const server = http.createServer(async (req, res) => {
         pid_file: PID_FILE,
         can_undo: canUndo(),
         backup_file: lastBackup ? toDisplayRelativePath(lastBackup.file_path) : null,
+        ui_url: `http://${HOST}:${PORT}/ui`,
+        connected_windows: sseClients.size,
       });
       return;
     }
@@ -1041,6 +1237,7 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.auto_reload === 'boolean') {
         autoReloadEnabled = body.auto_reload;
         console.log(`[inspector] Auto Reload set to ${autoReloadEnabled ? 'ON' : 'OFF'}`);
+        broadcastState('settings');
       }
       sendJson(res, 200, {
         ok: true,
@@ -1116,11 +1313,15 @@ if (isDirectRun) {
     console.log('==============================================================');
     console.log(`  Visual Code Inspector Bridge Server`);
     console.log(`  URL         : http://${HOST}:${PORT}`);
+    console.log(`  Inspector UI: http://${HOST}:${PORT}/ui`);
     console.log(`  Project Root: ${PROJECT_ROOT}`);
     console.log(`  Auto Reload : ${autoReloadEnabled ? 'ON' : 'OFF'} (runtime toggle supported)`);
     console.log(`  Flutter Run : ${WITH_FLUTTER ? `MANAGED (${FLUTTER_DEVICE})` : 'EXTERNAL'}`);
     console.log(`  Undo Backup : ${canUndo() ? `READY (${toDisplayRelativePath(lastBackup.file_path)})` : 'EMPTY'}`);
     console.log('==============================================================');
+    if (OPEN_UI_ON_START) {
+      openStandaloneWindow();
+    }
     if (WITH_FLUTTER) {
       startManagedFlutter();
     }
