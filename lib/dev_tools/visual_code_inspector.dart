@@ -92,6 +92,22 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
   final TextEditingController _codeController = TextEditingController();
   final TextEditingController _aiPromptController = TextEditingController();
   final ScrollController _codeScrollController = ScrollController();
+  late final _MacOSDeleteBounceGuard _codeDeleteGuard = _MacOSDeleteBounceGuard();
+  late final _MacOSDeleteBounceGuard _aiDeleteGuard = _MacOSDeleteBounceGuard();
+  late final FocusNode _codeFocusNode = FocusNode(
+    debugLabel: 'inspector_code_editor',
+    onKeyEvent: (_, KeyEvent event) {
+      _codeDeleteGuard.onKeyEvent(event);
+      return KeyEventResult.ignored;
+    },
+  );
+  late final FocusNode _aiFocusNode = FocusNode(
+    debugLabel: 'inspector_ai_prompt',
+    onKeyEvent: (_, KeyEvent event) {
+      _aiDeleteGuard.onKeyEvent(event);
+      return KeyEventResult.ignored;
+    },
+  );
 
   bool _inspectMode = false;
   bool _panelOpen = false;
@@ -113,12 +129,20 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
   String? _activeRelativePath;
   int? _startLine;
   int? _endLine;
+  int _extractRequestSeq = 0;
 
   _StatusBanner? _banner;
   Timer? _bannerTimer;
 
   // Floating toggle button offset from bottom-right corner
   Offset _fabBottomRightOffset = const Offset(16, 16);
+
+  // Resizable editor panel width state
+  static const double _minPanelWidth = 320.0;
+  static const double _defaultPanelWidth = 470.0;
+  double? _customPanelWidth;
+  bool _isResizingPanel = false;
+  bool _isHoveringResizeHandle = false;
 
   bool get _isBusy =>
       _isLoadingSnippet || _isSaving || _isAiEditing || _isUndoing;
@@ -132,10 +156,21 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
   @override
   void dispose() {
     _bannerTimer?.cancel();
+    _codeFocusNode.dispose();
+    _aiFocusNode.dispose();
     _codeController.dispose();
     _aiPromptController.dispose();
     _codeScrollController.dispose();
     super.dispose();
+  }
+
+  void _setCodeTextProgrammatically(String text) {
+    _codeDeleteGuard.reset();
+    _codeController.value = TextEditingValue(
+      text: text,
+      selection: const TextSelection.collapsed(offset: 0),
+      composing: TextRange.empty,
+    );
   }
 
   void _showBanner(
@@ -388,11 +423,10 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
   // Inspector Actions: Extract, Save, AI Edit, Undo
   // ---------------------------------------------------------------------------
   Future<void> _selectAndExtractTarget(_InspectedTarget target) async {
+    final int reqSeq = ++_extractRequestSeq;
     setState(() {
       _selectedTarget = target;
       _panelOpen = true;
-      _inspectMode = false;
-      _hoveredTarget = null;
       _isLoadingSnippet = true;
       _activeFilePath = target.filePath;
       _activeRelativePath = target.relativePath;
@@ -407,7 +441,7 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
         if (target.column != null) 'column': target.column,
       });
 
-      if (!mounted) return;
+      if (!mounted || reqSeq != _extractRequestSeq) return;
       setState(() {
         _serverReachable = true;
         _activeFilePath = res['file_path']?.toString() ?? target.filePath;
@@ -415,14 +449,15 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
             res['relative_path']?.toString() ?? target.relativePath;
         _startLine = (res['start_line'] as num?)?.toInt() ?? target.line;
         _endLine = (res['end_line'] as num?)?.toInt() ?? target.line;
-        _codeController.text = res['code']?.toString() ?? '';
+        _setCodeTextProgrammatically(res['code']?.toString() ?? '');
         _canUndo = res['can_undo'] == true;
         _autoReloadEnabled = res['auto_reload'] == true;
       });
     } catch (e) {
+      if (!mounted || reqSeq != _extractRequestSeq) return;
       _showBanner(e.toString(), tone: _BannerTone.error, duration: const Duration(seconds: 6));
     } finally {
-      if (mounted) {
+      if (mounted && reqSeq == _extractRequestSeq) {
         setState(() => _isLoadingSnippet = false);
       }
     }
@@ -498,8 +533,11 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
       setState(() {
         _startLine = (res['start_line'] as num?)?.toInt() ?? _startLine;
         _endLine = (res['end_line'] as num?)?.toInt() ?? _endLine;
-        _codeController.text = res['code']?.toString() ?? _codeController.text;
+        _setCodeTextProgrammatically(
+          res['code']?.toString() ?? _codeController.text,
+        );
         _canUndo = res['can_undo'] == true;
+        _aiDeleteGuard.reset();
         _aiPromptController.clear();
       });
 
@@ -535,7 +573,7 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
       setState(() {
         _canUndo = res['can_undo'] == true;
         if (restoredCode != null) {
-          _codeController.text = restoredCode;
+          _setCodeTextProgrammatically(restoredCode);
           _startLine = (res['start_line'] as num?)?.toInt() ?? _startLine;
           _endLine = (res['end_line'] as num?)?.toInt() ?? _endLine;
         }
@@ -580,7 +618,13 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
   Widget build(BuildContext context) {
     final screenSize = MediaQuery.sizeOf(context);
     final bool isWide = screenSize.width >= 900;
-    final double panelWidth = isWide ? 470 : (screenSize.width - 24).clamp(320, 470);
+    final double maxPanelWidth =
+        (screenSize.width - 24).clamp(_minPanelWidth, 1280.0);
+    final double defaultWidth = isWide
+        ? _defaultPanelWidth
+        : (screenSize.width - 24).clamp(_minPanelWidth, _defaultPanelWidth);
+    final double panelWidth =
+        (_customPanelWidth ?? defaultWidth).clamp(_minPanelWidth, maxPanelWidth);
 
     return Directionality(
       textDirection: TextDirection.ltr,
@@ -668,7 +712,7 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
                         Icon(Icons.ads_click_rounded, size: 15, color: Color(0xFF60A5FA)),
                         SizedBox(width: 8),
                         Text(
-                          'Inspect 모드 활성 — 편집할 위젯을 클릭하세요 (우측 하단 버튼으로 종료)',
+                          'Inspect 모드 활성 — 위젯을 계속 클릭해 탐색하세요 (편집기 클릭 또는 우측 하단 버튼으로 종료)',
                           style: TextStyle(
                             color: Color(0xFFFAFAFA),
                             fontSize: 12,
@@ -683,14 +727,107 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
               ),
             ),
 
-          // 5. Code Inspector Side Panel
+          // 5. Code Inspector Side Panel (wrapped in a dedicated Overlay so TextField
+          //    context menus and selection overlays work safely inside MaterialApp.builder,
+          //    and clicking anywhere inside the editor exits Inspect Mode cleanly)
           if (_panelOpen)
             Positioned(
               top: 12,
               right: 12,
               bottom: 66,
               width: panelWidth,
-              child: _buildEditorPanel(),
+              child: Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: (_) {
+                  if (_inspectMode) {
+                    setState(() {
+                      _inspectMode = false;
+                      _hoveredTarget = null;
+                    });
+                  }
+                },
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    _InspectorOverlayHost(
+                      child: _buildEditorPanel(),
+                    ),
+                    // Left-edge drag handle to resize editor panel width
+                    Positioned(
+                      left: -5,
+                      top: 10,
+                      bottom: 10,
+                      width: 12,
+                      child: Semantics(
+                        label: '편집기 폭 조절 핸들 (드래그로 조절, 더블클릭으로 기본 폭 복원)',
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.resizeColumn,
+                          onEnter: (_) {
+                            if (!_isHoveringResizeHandle) {
+                              setState(() => _isHoveringResizeHandle = true);
+                            }
+                          },
+                          onExit: (_) {
+                            if (_isHoveringResizeHandle) {
+                              setState(() => _isHoveringResizeHandle = false);
+                            }
+                          },
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onHorizontalDragStart: (_) {
+                              setState(() {
+                                _isResizingPanel = true;
+                                _customPanelWidth ??= panelWidth;
+                              });
+                            },
+                            onHorizontalDragUpdate: (DragUpdateDetails details) {
+                              setState(() {
+                                final double next =
+                                    ((_customPanelWidth ?? panelWidth) -
+                                            details.delta.dx)
+                                        .clamp(_minPanelWidth, maxPanelWidth);
+                                _customPanelWidth = next;
+                              });
+                            },
+                            onHorizontalDragEnd: (_) {
+                              setState(() => _isResizingPanel = false);
+                            },
+                            onHorizontalDragCancel: () {
+                              setState(() => _isResizingPanel = false);
+                            },
+                            onDoubleTap: () {
+                              setState(() => _customPanelWidth = null);
+                            },
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final bool active =
+                                    _isResizingPanel || _isHoveringResizeHandle;
+                                return Center(
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 120),
+                                    width: active ? 3.5 : 2.0,
+                                    height: active
+                                        ? constraints.maxHeight
+                                        : 44.0.clamp(0.0, constraints.maxHeight),
+                                    decoration: BoxDecoration(
+                                      color: active
+                                          ? const Color(0xFF3B82F6)
+                                          : const Color(0xFF52525B)
+                                              .withValues(alpha: 0.7),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
 
           // 6. Floating Bottom-Right [Inspect] Toggle Pill (draggable)
@@ -1153,10 +1290,21 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
                           thumbVisibility: true,
                           child: TextField(
                             controller: _codeController,
+                            focusNode: _codeFocusNode,
                             scrollController: _codeScrollController,
                             enabled: !_isBusy,
                             maxLines: null,
                             expands: true,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            enableIMEPersonalizedLearning: false,
+                            smartDashesType: SmartDashesType.disabled,
+                            smartQuotesType: SmartQuotesType.disabled,
+                            spellCheckConfiguration:
+                                const SpellCheckConfiguration.disabled(),
+                            inputFormatters: <TextInputFormatter>[
+                              _codeDeleteGuard,
+                            ],
                             textAlignVertical: TextAlignVertical.top,
                             keyboardType: TextInputType.multiline,
                             style: const TextStyle(
@@ -1320,7 +1468,16 @@ class _DebugVisualCodeInspectorState extends State<_DebugVisualCodeInspector> {
                         Expanded(
                           child: TextField(
                             controller: _aiPromptController,
+                            focusNode: _aiFocusNode,
                             enabled: !_isBusy,
+                            autocorrect: false,
+                            smartDashesType: SmartDashesType.disabled,
+                            smartQuotesType: SmartQuotesType.disabled,
+                            spellCheckConfiguration:
+                                const SpellCheckConfiguration.disabled(),
+                            inputFormatters: <TextInputFormatter>[
+                              _aiDeleteGuard,
+                            ],
                             onSubmitted: (_) => _handleAiEdit(),
                             style: const TextStyle(
                               color: Color(0xFFFAFAFA),
@@ -1551,5 +1708,151 @@ class _InspectorHighlightPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _InspectorHighlightPainter oldDelegate) {
     return oldDelegate.hovered != hovered || oldDelegate.selected != selected;
+  }
+}
+
+/// Provides a local [Overlay] ancestor for the inspector panel when
+/// [VisualCodeInspector] is mounted inside `MaterialApp.builder` (above `Navigator`).
+class _InspectorOverlayHost extends StatefulWidget {
+  const _InspectorOverlayHost({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_InspectorOverlayHost> createState() => _InspectorOverlayHostState();
+}
+
+class _InspectorOverlayHostState extends State<_InspectorOverlayHost> {
+  late final OverlayEntry _entry = OverlayEntry(
+    builder: (_) => widget.child,
+  );
+
+  @override
+  void didUpdateWidget(covariant _InspectorOverlayHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.child != widget.child) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _entry.mounted) {
+          _entry.markNeedsBuild();
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_entry.mounted) {
+      _entry.remove();
+    }
+    _entry.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Overlay(
+      initialEntries: <OverlayEntry>[_entry],
+    );
+  }
+}
+
+/// Guards against macOS NSTextInputClient / IME stale `updateEditingState`
+/// bounce-backs that occasionally re-insert just-deleted characters immediately
+/// after Backspace/Delete.
+class _MacOSDeleteBounceGuard extends TextInputFormatter {
+  static const Duration _guardWindow = Duration(milliseconds: 450);
+
+  DateTime? _lastDeleteKeyAt;
+  final List<({String text, DateTime at})> _recentPreDeleteTexts =
+      <({String text, DateTime at})>[];
+
+  static bool _isDeleteKey(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.backspace ||
+        key == LogicalKeyboardKey.delete;
+  }
+
+  static bool _isModifierKey(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.shift ||
+        key == LogicalKeyboardKey.shiftLeft ||
+        key == LogicalKeyboardKey.shiftRight ||
+        key == LogicalKeyboardKey.meta ||
+        key == LogicalKeyboardKey.metaLeft ||
+        key == LogicalKeyboardKey.metaRight ||
+        key == LogicalKeyboardKey.control ||
+        key == LogicalKeyboardKey.controlLeft ||
+        key == LogicalKeyboardKey.controlRight ||
+        key == LogicalKeyboardKey.alt ||
+        key == LogicalKeyboardKey.altLeft ||
+        key == LogicalKeyboardKey.altRight ||
+        key == LogicalKeyboardKey.capsLock ||
+        key == LogicalKeyboardKey.fn;
+  }
+
+  void onKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return;
+    if (_isDeleteKey(event.logicalKey)) {
+      _lastDeleteKeyAt = DateTime.now();
+    } else if (!_isModifierKey(event.logicalKey)) {
+      reset();
+    }
+  }
+
+  void reset() {
+    _lastDeleteKeyAt = null;
+    _recentPreDeleteTexts.clear();
+  }
+
+  void _prune(DateTime now) {
+    _recentPreDeleteTexts.removeWhere(
+      (entry) => now.difference(entry.at) > _guardWindow,
+    );
+  }
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) {
+      return newValue;
+    }
+
+    if (newValue.text == oldValue.text) {
+      return newValue;
+    }
+
+    final now = DateTime.now();
+    _prune(now);
+
+    // 1. Deletion event: record pre-delete text and clear stale composing state
+    //    when not actively composing an IME character.
+    if (newValue.text.length < oldValue.text.length) {
+      _recentPreDeleteTexts.add((text: oldValue.text, at: now));
+      if (_recentPreDeleteTexts.length > 10) {
+        _recentPreDeleteTexts.removeAt(0);
+      }
+      final bool wasComposing =
+          oldValue.composing.isValid && !oldValue.composing.isCollapsed;
+      if (!wasComposing &&
+          newValue.composing.isValid &&
+          !newValue.composing.isCollapsed) {
+        return newValue.copyWith(composing: TextRange.empty);
+      }
+      return newValue;
+    }
+
+    // 2. Stale bounce-back detection: if macOS pushes back an exact pre-delete
+    //    string within the guard window without any non-delete key press, reject it.
+    if (_lastDeleteKeyAt != null &&
+        now.difference(_lastDeleteKeyAt!) <= _guardWindow) {
+      final bool isStaleRestore = _recentPreDeleteTexts.any(
+        (entry) => entry.text == newValue.text,
+      );
+      if (isStaleRestore) {
+        return oldValue.copyWith(composing: TextRange.empty);
+      }
+    }
+
+    return newValue;
   }
 }

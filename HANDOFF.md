@@ -1,29 +1,26 @@
 # HANDOFF
 
 ## 최종 작업 도구
-- Antigravity - Gemini Helium
+- Antigravity - Gemini 4 Neon
+
+## 마지막 작업 일시 및 커밋
+- 2026-12-26 / macOS 실기기 검증 및 에디터 UX 개선 반영
 
 ## 완료된 작업
-- **패키지화 (`dev_dependencies` 방식 지원)**
-  - `lib/flutter_code_inspector.dart` 공개 export 엔트리포인트 추가 (`VisualCodeInspector`)
-  - `pubspec.yaml` description 업데이트 (`publish_to: 'none'` 유지, Git/로컬 경로 의존성으로 사용 가능)
-- **외부 프로젝트 지원 (`--project-root` / `-ProjectRoot`)**
-  - `tools/visual_inspector_server.mjs`에 `--project-root=<path>` 및 `INSPECTOR_PROJECT_ROOT` 환경 변수 지원 추가
-  - `tools/run_dev.ps1`에 `-ProjectRoot` 파라미터 추가
-- **문서화**
-  - `README.md`에 Git/로컬 패키지 연결법, `main.dart` 래핑 예시, Windows/macOS 실행법(`--project-root`), UI 토글/`반영 (r)` 버튼 사용법, CLI 옵션 및 API 문서 정리
-- **이전 커밋(`174e8ec`) 포함 사항**
-  - 웹(Chrome) 지원 (`web/`, `lib/dev_tools/inspector_http_client*.dart`)
-  - `No Overlay widget found` 수정 (`Tooltip` → `Semantics`)
-  - `POST /settings`, `POST /reload`, `--with-flutter` 런타임 토글 및 수동 반영 버튼
-  - macOS `/tmp` 기본값 및 `SIGUSR1`/`SIGUSR2` 분기, Node 24 `DEP0190` 경고 제거
+- **macOS Xcode 27 빌드 호환성 수정**
+  - `macos/Runner.xcodeproj/project.pbxproj`의 `Debug`/`Profile`/`Release` `MACOSX_DEPLOYMENT_TARGET`를 `10.15` → `12.0`으로 상향
+- **macOS `TextField` 삭제 되튀김 수정 및 `Overlay` 보강 (`lib/dev_tools/visual_code_inspector.dart`)**
+  - `_MacOSDeleteBounceGuard` (`TextInputFormatter` + 전용 `FocusNode` 키 이벤트 추적)로 macOS `NSTextInputClient`/IME 삭제 직후 이전 텍스트가 되튀기는 현상 차단
+  - 코드 에디터의 `autocorrect`, `enableSuggestions`, `smartDashesType`, `smartQuotesType`, `spellCheckConfiguration` 비활성화 및 프로그래밍 텍스트 로드 시 `composing: TextRange.empty` 초기화
+  - `_InspectorOverlayHost`로 패널 전용 `Overlay`를 제공해 `MaterialApp.builder` 환경에서도 우클릭 메뉴·선택 오버레이가 안전하게 동작하도록 수정
+- **Inspect 모드 연속 탐색 및 편집기 폭 조절 (`lib/dev_tools/visual_code_inspector.dart`)**
+  - 화면 위젯 클릭 시 Inspect 모드를 유지해 연속 탐색 가능 (편집기 창 내부 요소 클릭 또는 `[Inspect]` 버튼으로 해제, 요청 시퀀스 가드 `_extractRequestSeq` 포함)
+  - 편집기 좌측 경계 드래그 리사이즈 핸들 추가 (최소 `320px` ~ 최대 `1280px`, 더블클릭 시 기본 `470px` 복원)
 
-## 미해결 이슈 / 주의사항
-- **macOS 실기기 미검증**: 현재 Windows PC 환경이므로 실제 macOS에서 `flutter run -d macos` 및 `./tools/run_dev.sh --auto-reload` 실행 테스트는 미실행.
-- **Windows 데스크톱 빌드**: Visual Studio (`C++를 사용한 데스크톱 개발` 워크로드) 미설치로 `flutter run -d windows`는 현재 환경에서 빌드 불가.
-- **테스트 중 수정된 `lib/main.dart`**: 커밋에서 제외하여 로컬 작업 트리에만 유지 중.
+## 진행 중 / 미해결 이슈
+- 외부 FlutterFlow 프로젝트(`mobile-alumni-connect`)에 Git `dev_dependencies`로 연결해 실동작 검증 진행 중.
+- `tools/run_dev.sh`는 현재 데모 앱 기준이며, 외부 프로젝트 실행은 `node tools/visual_inspector_server.mjs --project-root="..." --with-flutter ...`로 지원함 (필요 시 `run_dev.sh`에도 `--project-root` 래핑 추가 가능).
 
-## 다음 에이전트 할 일 (Next Step)
-1. 다른 Flutter 프로젝트의 `pubspec.yaml` `dev_dependencies`에 Git URL(`https://github.com/sjuri20/flutter-code-inspector.git`)로 연결해 실제 동작 확인.
-2. macOS 환경에서 `./tools/run_dev.sh --auto-reload` 및 `--project-root` 실행 확인.
-3. 필요 시 `lib/main.dart` 테스트 수정분 원복(`git checkout -- lib/main.dart`).
+## 다음 에이전트가 바로 할 일 (Next Step)
+1. `mobile-alumni-connect` 등 외부 프로젝트에서 `VisualCodeInspector` 추출·편집·Undo·AI 수정 동작 검증.
+2. 필요 시 `tools/run_dev.sh`에 `--project-root` 옵션 지원 추가.
